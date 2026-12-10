@@ -409,6 +409,30 @@
   .exec-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
   .exec-toggle.on{background:var(--accent);border:1.5px solid var(--accent);color:#fff;}
   .exec-toggle svg{display:block;}
+  /* 担当者の「議題希望」フラグ */
+  .cell-wish{width:1%;text-align:center;}
+  thead th.th-wish{text-align:center;}
+  .wish-toggle{
+    display:inline-flex;align-items:center;justify-content:center;
+    width:30px;height:30px;margin-top:4px;
+    border:1.5px dashed var(--line-strong);border-radius:7px;
+    background:var(--surface);color:var(--ink-faint);
+    cursor:pointer;padding:0;
+    transition:border-color .12s, background .12s, color .12s;
+  }
+  .wish-toggle:hover{border-color:var(--warn);border-style:solid;color:var(--warn);}
+  .wish-toggle:focus-visible{outline:2px solid var(--warn);outline-offset:2px;}
+  .wish-toggle.on{background:var(--warn-soft);border:1.5px solid var(--warn);color:var(--warn);}
+  .wish-toggle svg{display:block;}
+  .wish-filter:hover{border-color:var(--warn);}
+  .wish-filter .cnt{background:var(--warn-soft);color:var(--warn);}
+  .wish-filter.active{background:var(--warn);border-color:var(--warn);color:#fff;}
+  .mt-wish{
+    font-size:11.5px;font-weight:700;color:var(--warn);white-space:nowrap;
+    padding:4px 10px;border-radius:var(--radius-s);
+    background:var(--warn-soft);border:1px solid #EBCFA8;cursor:pointer;font-family:var(--font-jp);
+  }
+  .mt-wish:hover{border-color:var(--warn);}
   .exec-tag{
     display:inline-block;margin-left:6px;vertical-align:1px;
     font-size:10px;font-weight:800;
@@ -623,6 +647,7 @@ let state = {
   fAssignee: '',
   fStatuses: ['進行中','保留'],
   fExec: false,
+  fWish: false,
   sortKey: '期日',
   sortDir: 'asc',
   expandedId: null,
@@ -713,6 +738,20 @@ function isExec(item){
   return v === true || v === 1 || ['true','1','○','済'].includes(String(v).trim().toLowerCase());
 }
 function execCount(){ return state.items.filter(isExec).length; }
+
+/* ---- 議題希望（担当者が「週次MTGで取り上げてほしい」と意思表示するフラグ） ----
+   スプレッドシートの「議題希望」列に保存します（列が無ければ初回保存時に作成）。 */
+const WISH_KEY = '議題希望';
+function isWish(item){
+  const v = item[WISH_KEY];
+  return v === true || v === 1 || ['true','1','○','済'].includes(String(v ?? '').trim().toLowerCase());
+}
+function wishCount(){ return state.items.filter(isWish).length; }
+function toggleWishFilter(){
+  state.fWish = !state.fWish;
+  if(state.fWish) state.fExec = false;
+  render();
+}
 function showExecAgenda(){
   state.fExec = !state.fExec;
   render();
@@ -821,7 +860,10 @@ function renderMeetingsInner(){
     const live = now >= start;
     const pill = live ? '開催中' : isToday ? '本日' : (mt.id === nextId ? '次回' : '');
     const cls = ['mt', mt.id===nextId?'is-next':'', isToday?'is-today':''].join(' ');
-    const agenda = mt.id === 'exec' ? `<span class="mt-guide">毎週${AGENDA_GUIDE.min}〜${AGENDA_GUIDE.max}案件が目安</span>` : '';
+    const wc = wishCount();
+    const agenda = mt.id === 'exec'
+      ? `<span class="mt-guide">毎週${AGENDA_GUIDE.min}〜${AGENDA_GUIDE.max}案件が目安</span>`
+      : (wc ? `<button type="button" class="mt-wish" onclick="toggleWishFilter()" title="担当者が議題希望のフラグを立てた案件を表示">🚩 議題希望 ${wc}件</button>` : '');
     return `
       <div class="${cls}">
         <div class="mt-week" aria-hidden="true">${[1,2,3,4,5].map(d=>`<span class="${d===mt.dow?'on':''}">${DOW_JA[d]}</span>`).join('')}</div>
@@ -916,6 +958,7 @@ function filteredSorted(){
     }
     if(state.fAssignee && item.担当者 !== state.fAssignee) return false;
     if(state.fExec) return isExec(item); // 議題表示中はステータスに関係なく表示
+    if(state.fWish) return isWish(item); // 議題希望の表示中もステータスに関係なく表示
     if(state.fStatuses.length && !state.fStatuses.includes(item.ステータス)) return false;
     return true;
   });
@@ -1012,7 +1055,7 @@ function render(){
         <option value="">担当者：すべて</option>
         ${assignees.map(a=>`<option value="${esc(a)}" ${state.fAssignee===a?'selected':''}>${esc(a)}</option>`).join('')}
       </select>
-      <div class="status-filter-group" style="${state.fExec?'opacity:.45;':''}" title="${state.fExec?'議題表示中はステータスに関係なくすべて表示します':''}">
+      <div class="status-filter-group" style="${(state.fExec||state.fWish)?'opacity:.45;':''}" title="${(state.fExec||state.fWish)?'議題・議題希望の表示中はステータスに関係なくすべて表示します':''}">
         <span class="sfg-label">ステータス</span>
         ${STATUS_LIST.map(s=>`
           <button class="sfg-chip sfg-${s} ${state.fStatuses.includes(s)?'active':''}" data-status="${s}">${s}</button>
@@ -1020,6 +1063,9 @@ function render(){
       </div>
       <button type="button" class="exec-filter ${state.fExec?'active':''}" id="fExec" aria-pressed="${state.fExec}" title="定例役員MTGの議題に挙げた案件だけを表示">
         議題のみ<span class="cnt">${execCount()}</span>
+      </button>
+      <button type="button" class="exec-filter wish-filter ${state.fWish?'active':''}" id="fWish" aria-pressed="${state.fWish}" title="担当者がミーティングで取り上げてほしいと旗を立てた案件だけを表示">
+        🚩 議題希望<span class="cnt">${wishCount()}</span>
       </button>
       <select id="sortSelect">
         <option value="期日" ${state.sortKey==='期日'?'selected':''}>並び順：期日</option>
@@ -1043,12 +1089,13 @@ function render(){
     });
   });
   document.getElementById('sortSelect').addEventListener('change', e=>{state.sortKey=e.target.value; state.sortDir='asc'; render();});
-  document.getElementById('fExec').addEventListener('click', ()=>{ state.fExec = !state.fExec; render(); });
+  document.getElementById('fExec').addEventListener('click', ()=>{ state.fExec = !state.fExec; if(state.fExec) state.fWish = false; render(); });
+  document.getElementById('fWish').addEventListener('click', toggleWishFilter);
   document.getElementById('btnAdd').addEventListener('click', ()=>openModal(null));
 
   const mainArea = document.getElementById('mainArea');
   if(list.length === 0){
-    mainArea.innerHTML = `<div class="table-wrap"><div class="empty-state"><div class="big">🔍</div>${state.fExec ? '定例役員MTGの議題に挙げている案件はまだありません。一覧の「定例役員MTG」欄にチェックを入れると、ここに表示されます。' : '該当する案件がありません。検索・フィルター条件を見直してください。'}</div></div>`;
+    mainArea.innerHTML = `<div class="table-wrap"><div class="empty-state"><div class="big">🔍</div>${state.fExec ? '定例役員MTGの議題に挙げている案件はまだありません。一覧の「定例役員MTG」欄にチェックを入れると、ここに表示されます。' : state.fWish ? '議題希望のフラグが立っている案件はまだありません。一覧の「議題希望」欄の旗を押すと、ここに表示されます。' : '該当する案件がありません。検索・フィルター条件を見直してください。'}</div></div>`;
     return;
   }
   mainArea.innerHTML = renderTable(list);
@@ -1080,6 +1127,12 @@ function renderTable(list){
           ${overdue ? '<div class="overdue-tag">期限超過</div>' : ''}
         </td>
         <td><div class="stamp stamp-${item.ステータス}" title="クリックで変更先を選択">${item.ステータス}</div></td>
+        <td class="cell-wish">
+          <button type="button" class="wish-toggle ${isWish(item)?'on':''}" role="checkbox" aria-checked="${isWish(item)}"
+            title="${isWish(item)?'議題希望を取り下げる':'週次MTGで取り上げてほしい（議題希望）'}" aria-label="No.${getNo(item)}の議題希望">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="${isWish(item)?'currentColor':'none'}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></svg>
+          </button>
+        </td>
         <td class="cell-exec">
           <button type="button" class="exec-toggle ${isExec(item)?'on':''}" role="checkbox" aria-checked="${isExec(item)}"
             title="${isExec(item)?'定例役員MTGの議題から外す':'定例役員MTGの議題に挙げる'}" aria-label="No.${getNo(item)}を定例役員MTGの議題に挙げる">
@@ -1095,7 +1148,7 @@ function renderTable(list){
       </tr>`;
     if(expanded){
       html += `
-      <tr class="detail-row"><td colspan="8">
+      <tr class="detail-row"><td colspan="9">
         <div class="detail-grid">
           <div class="detail-block">
             <h4>詳細内容</h4>
@@ -1126,6 +1179,7 @@ function renderTable(list){
             <th data-key="発案日" class="${state.sortKey==='発案日'?'sorted':''}">発案日 <span class="arrow">${sortArrow('発案日')}</span></th>
             <th data-key="期日" class="${state.sortKey==='期日'?'sorted':''}">期日 <span class="arrow">${sortArrow('期日')}</span></th>
             <th data-key="ステータス" class="${state.sortKey==='ステータス'?'sorted':''}">ステータス <span class="arrow">${sortArrow('ステータス')}</span></th>
+            <th class="no-sort th-wish" title="毎週のミーティングで全件は取り上げられないため、担当者が話し合いたい案件に旗を立てます">議題希望</th>
             <th class="no-sort th-exec" title="毎週火曜の社長/取締役/総務課長ミーティングに挙げる案件">定例MTG対象案件</th>
             <th class="no-sort">操作</th>
           </tr>
@@ -1151,7 +1205,7 @@ function bindTableEvents(list){
   });
   document.querySelectorAll('tbody tr[data-id]').forEach(tr=>{
     tr.addEventListener('click', (e)=>{
-      if(e.target.closest('.btn') || e.target.closest('.stamp') || e.target.closest('.exec-toggle')) return;
+      if(e.target.closest('.btn') || e.target.closest('.stamp') || e.target.closest('.exec-toggle') || e.target.closest('.wish-toggle')) return;
       const id = tr.dataset.id;
       state.expandedId = state.expandedId === id ? null : id;
       render();
@@ -1209,6 +1263,24 @@ function bindTableEvents(list){
         showToast(item[EXEC_KEY] ? `No.${getNo(item)} を定例役員MTGの議題に挙げました` : `No.${getNo(item)} を定例役員MTGの議題から外しました`);
       }catch(err){
         item[EXEC_KEY] = prev; // ロールバック
+        showToast('更新に失敗しました。通信環境をご確認ください');
+        render();
+      }
+    });
+  });
+  document.querySelectorAll('.wish-toggle').forEach(btn=>{
+    btn.addEventListener('click', async (e)=>{
+      e.stopPropagation();
+      const item = state.items.find(i=>i.id===btn.closest('tr').dataset.id);
+      const prev = item[WISH_KEY];
+      item[WISH_KEY] = !isWish(item);
+      render();
+      try{
+        await apiUpdate(item);
+        state.lastSyncedJSON = JSON.stringify(state.items);
+        showToast(item[WISH_KEY] ? `No.${getNo(item)} に議題希望のフラグを立てました` : `No.${getNo(item)} の議題希望を取り下げました`);
+      }catch(err){
+        item[WISH_KEY] = prev; // ロールバック
         showToast('更新に失敗しました。通信環境をご確認ください');
         render();
       }
@@ -1348,6 +1420,10 @@ function openModal(item){
           </div>
         </div>
         <div class="field"><label>進捗状況コメント</label><textarea id="m_comment">${esc(modalItem['進捗状況コメント'])}</textarea></div>
+        <label class="field-check" style="margin-bottom:8px;">
+          <input type="checkbox" id="m_wish" ${isWish(modalItem)?'checked':''} style="accent-color:var(--warn);">
+          <span>🚩 週次MTGで取り上げてほしい（議題希望）<small>毎週のミーティングで全件は取り上げられないため、担当者が話し合いたい案件に旗を立てます</small></span>
+        </label>
         <label class="field-check">
           <input type="checkbox" id="m_exec" ${isExec(modalItem)?'checked':''}>
           <span>定例役員MTGの議題に挙げる<small>毎週火曜 10:00〜 社長/取締役/総務課長（1〜3案件が目安）</small></span>
@@ -1396,6 +1472,7 @@ function openModal(item){
     modalItem.ステータス = isNew ? '進行中' : document.getElementById('m_status').value;
     modalItem['進捗状況コメント'] = document.getElementById('m_comment').value;
     modalItem[EXEC_KEY] = document.getElementById('m_exec').checked;
+    modalItem[WISH_KEY] = document.getElementById('m_wish').checked;
     if(isNew || !parseNo(modalItem[NO_KEY])) modalItem[NO_KEY] = isNew ? nextNo() : getNo(modalItem);
 
     const originalLabel = saveBtn.textContent;
