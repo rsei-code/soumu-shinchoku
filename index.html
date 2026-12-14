@@ -749,7 +749,6 @@ function isWish(item){
 function wishCount(){ return state.items.filter(isWish).length; }
 function toggleWishFilter(){
   state.fWish = !state.fWish;
-  if(state.fWish) state.fExec = false;
   render();
 }
 function showExecAgenda(){
@@ -799,6 +798,15 @@ async function apiPost(payload){
   if(!data || data.ok !== true) throw new Error(data && data.error ? data.error : '保存に失敗しました');
   return data;
 }
+// フラグ・チェック・ステータスの更新は順番に送る（続けて押しても前の変更を消さない）
+let pendingWrites = 0, localEpoch = 0, writeChain = Promise.resolve();
+async function trackedUpdate(item){
+  pendingWrites++; localEpoch++;
+  const p = writeChain.then(()=>apiUpdate(item));
+  writeChain = p.catch(()=>{});
+  try{ return await p; }
+  finally{ pendingWrites--; localEpoch++; }
+}
 async function apiAdd(item){ return apiPost({ action:'add', item }); }
 async function apiUpdate(item){ return apiPost({ action:'update', item }); }
 async function apiDelete(id){ return apiPost({ action:'delete', id }); }
@@ -822,9 +830,11 @@ async function initData(){
   render();
 }
 async function pollApi(){
-  if(!API_CONFIGURED || modalItem) return; // 設定前・編集中は同期しない
+  if(!API_CONFIGURED || modalItem || pendingWrites > 0) return; // 設定前・編集中・保存中は同期しない
+  const epoch = localEpoch;
   try{
     const latest = await apiList();
+    if(epoch !== localEpoch || pendingWrites > 0) return; // 読み込み中に画面で変更があったら古いデータで上書きしない
     const j = JSON.stringify(latest);
     if(j !== state.lastSyncedJSON){
       state.items = latest;
@@ -863,7 +873,7 @@ function renderMeetingsInner(){
     const wc = wishCount();
     const agenda = mt.id === 'exec'
       ? `<span class="mt-guide">毎週${AGENDA_GUIDE.min}〜${AGENDA_GUIDE.max}案件が目安</span>`
-      : (wc ? `<button type="button" class="mt-wish" onclick="toggleWishFilter()" title="担当者が議題希望のフラグを立てた案件を表示">🚩 議題希望 ${wc}件</button>` : '');
+      : (wc ? `<button type="button" class="mt-wish" onclick="toggleWishFilter()" title="担当者がフラグを立てた案件を表示">🚩 フラグ ${wc}件</button>` : '');
     return `
       <div class="${cls}">
         <div class="mt-week" aria-hidden="true">${[1,2,3,4,5].map(d=>`<span class="${d===mt.dow?'on':''}">${DOW_JA[d]}</span>`).join('')}</div>
@@ -957,8 +967,8 @@ function filteredSorted(){
       if(!hay.includes(q)) return false;
     }
     if(state.fAssignee && item.担当者 !== state.fAssignee) return false;
-    if(state.fExec) return isExec(item); // 議題表示中はステータスに関係なく表示
-    if(state.fWish) return isWish(item); // 議題希望の表示中もステータスに関係なく表示
+    // 議題・フラグの表示中はステータスに関係なく表示（両方オンのときはどちらかに該当する案件）
+    if(state.fExec || state.fWish) return (state.fExec && isExec(item)) || (state.fWish && isWish(item));
     if(state.fStatuses.length && !state.fStatuses.includes(item.ステータス)) return false;
     return true;
   });
@@ -1055,7 +1065,7 @@ function render(){
         <option value="">担当者：すべて</option>
         ${assignees.map(a=>`<option value="${esc(a)}" ${state.fAssignee===a?'selected':''}>${esc(a)}</option>`).join('')}
       </select>
-      <div class="status-filter-group" style="${(state.fExec||state.fWish)?'opacity:.45;':''}" title="${(state.fExec||state.fWish)?'議題・議題希望の表示中はステータスに関係なくすべて表示します':''}">
+      <div class="status-filter-group" style="${(state.fExec||state.fWish)?'opacity:.45;':''}" title="${(state.fExec||state.fWish)?'議題・フラグの表示中はステータスに関係なくすべて表示します':''}">
         <span class="sfg-label">ステータス</span>
         ${STATUS_LIST.map(s=>`
           <button class="sfg-chip sfg-${s} ${state.fStatuses.includes(s)?'active':''}" data-status="${s}">${s}</button>
@@ -1065,7 +1075,7 @@ function render(){
         議題のみ<span class="cnt">${execCount()}</span>
       </button>
       <button type="button" class="exec-filter wish-filter ${state.fWish?'active':''}" id="fWish" aria-pressed="${state.fWish}" title="担当者がミーティングで取り上げてほしいと旗を立てた案件だけを表示">
-        🚩 議題希望<span class="cnt">${wishCount()}</span>
+        🚩 フラグ<span class="cnt">${wishCount()}</span>
       </button>
       <select id="sortSelect">
         <option value="期日" ${state.sortKey==='期日'?'selected':''}>並び順：期日</option>
@@ -1089,13 +1099,13 @@ function render(){
     });
   });
   document.getElementById('sortSelect').addEventListener('change', e=>{state.sortKey=e.target.value; state.sortDir='asc'; render();});
-  document.getElementById('fExec').addEventListener('click', ()=>{ state.fExec = !state.fExec; if(state.fExec) state.fWish = false; render(); });
+  document.getElementById('fExec').addEventListener('click', ()=>{ state.fExec = !state.fExec; render(); });
   document.getElementById('fWish').addEventListener('click', toggleWishFilter);
   document.getElementById('btnAdd').addEventListener('click', ()=>openModal(null));
 
   const mainArea = document.getElementById('mainArea');
   if(list.length === 0){
-    mainArea.innerHTML = `<div class="table-wrap"><div class="empty-state"><div class="big">🔍</div>${state.fExec ? '定例役員MTGの議題に挙げている案件はまだありません。一覧の「定例役員MTG」欄にチェックを入れると、ここに表示されます。' : state.fWish ? '議題希望のフラグが立っている案件はまだありません。一覧の「議題希望」欄の旗を押すと、ここに表示されます。' : '該当する案件がありません。検索・フィルター条件を見直してください。'}</div></div>`;
+    mainArea.innerHTML = `<div class="table-wrap"><div class="empty-state"><div class="big">🔍</div>${state.fExec ? '定例役員MTGの議題に挙げている案件はまだありません。一覧の「定例役員MTG」欄にチェックを入れると、ここに表示されます。' : state.fWish ? 'フラグが立っている案件はまだありません。一覧の「フラグ」欄の旗を押すと、ここに表示されます。' : '該当する案件がありません。検索・フィルター条件を見直してください。'}</div></div>`;
     return;
   }
   mainArea.innerHTML = renderTable(list);
@@ -1129,7 +1139,7 @@ function renderTable(list){
         <td><div class="stamp stamp-${item.ステータス}" title="クリックで変更先を選択">${item.ステータス}</div></td>
         <td class="cell-wish">
           <button type="button" class="wish-toggle ${isWish(item)?'on':''}" role="checkbox" aria-checked="${isWish(item)}"
-            title="${isWish(item)?'議題希望を取り下げる':'週次MTGで取り上げてほしい（議題希望）'}" aria-label="No.${getNo(item)}の議題希望">
+            title="${isWish(item)?'フラグを外す':'週次MTGで取り上げてほしい（フラグを立てる）'}" aria-label="No.${getNo(item)}のフラグ">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="${isWish(item)?'currentColor':'none'}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></svg>
           </button>
         </td>
@@ -1179,8 +1189,8 @@ function renderTable(list){
             <th data-key="発案日" class="${state.sortKey==='発案日'?'sorted':''}">発案日 <span class="arrow">${sortArrow('発案日')}</span></th>
             <th data-key="期日" class="${state.sortKey==='期日'?'sorted':''}">期日 <span class="arrow">${sortArrow('期日')}</span></th>
             <th data-key="ステータス" class="${state.sortKey==='ステータス'?'sorted':''}">ステータス <span class="arrow">${sortArrow('ステータス')}</span></th>
-            <th class="no-sort th-wish" title="毎週のミーティングで全件は取り上げられないため、担当者が話し合いたい案件に旗を立てます">議題希望</th>
-            <th class="no-sort th-exec" title="毎週火曜の社長/取締役/総務課長ミーティングに挙げる案件">定例MTG対象案件</th>
+            <th class="no-sort th-wish" title="毎週のミーティングで全件は取り上げられないため、担当者が話し合いたい案件に旗を立てます">フラグ</th>
+            <th class="no-sort th-exec" title="毎週火曜の社長/取締役/総務課長ミーティングに挙げる案件">MTG対象</th>
             <th class="no-sort">操作</th>
           </tr>
         </thead>
@@ -1258,7 +1268,7 @@ function bindTableEvents(list){
       item[EXEC_KEY] = !isExec(item);
       render();
       try{
-        await apiUpdate(item);
+        await trackedUpdate(item);
         state.lastSyncedJSON = JSON.stringify(state.items);
         showToast(item[EXEC_KEY] ? `No.${getNo(item)} を定例役員MTGの議題に挙げました` : `No.${getNo(item)} を定例役員MTGの議題から外しました`);
       }catch(err){
@@ -1276,9 +1286,9 @@ function bindTableEvents(list){
       item[WISH_KEY] = !isWish(item);
       render();
       try{
-        await apiUpdate(item);
+        await trackedUpdate(item);
         state.lastSyncedJSON = JSON.stringify(state.items);
-        showToast(item[WISH_KEY] ? `No.${getNo(item)} に議題希望のフラグを立てました` : `No.${getNo(item)} の議題希望を取り下げました`);
+        showToast(item[WISH_KEY] ? `No.${getNo(item)} にフラグを立てました` : `No.${getNo(item)} のフラグを外しました`);
       }catch(err){
         item[WISH_KEY] = prev; // ロールバック
         showToast('更新に失敗しました。通信環境をご確認ください');
@@ -1332,7 +1342,7 @@ function openStatusMenu(anchorEl, itemId){
         const prevStatus = item.ステータス;
         item.ステータス = newStatus;
         try{
-          await apiUpdate(item);
+          await trackedUpdate(item);
           state.lastSyncedJSON = JSON.stringify(state.items);
           showToast(`ステータスを「${newStatus}」に変更しました`);
         }catch(err){
@@ -1422,7 +1432,7 @@ function openModal(item){
         <div class="field"><label>進捗状況コメント</label><textarea id="m_comment">${esc(modalItem['進捗状況コメント'])}</textarea></div>
         <label class="field-check" style="margin-bottom:8px;">
           <input type="checkbox" id="m_wish" ${isWish(modalItem)?'checked':''} style="accent-color:var(--warn);">
-          <span>🚩 週次MTGで取り上げてほしい（議題希望）<small>毎週のミーティングで全件は取り上げられないため、担当者が話し合いたい案件に旗を立てます</small></span>
+          <span>🚩 フラグ（週次MTGで取り上げてほしい）<small>毎週のミーティングで全件は取り上げられないため、担当者が話し合いたい案件に旗を立てます</small></span>
         </label>
         <label class="field-check">
           <input type="checkbox" id="m_exec" ${isExec(modalItem)?'checked':''}>
