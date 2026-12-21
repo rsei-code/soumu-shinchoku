@@ -714,7 +714,7 @@ async function backfillNumbers(){
   if(!state.items.length) return;
   let missing = rebuildNumbers();
   if(!missing.length) return;
-  try{
+  await guardedWrite(async ()=>{ try{
     if(!(NO_KEY in state.items[0])){
       const first = missing[0];
       first[NO_KEY] = noMap.get(first.id);
@@ -729,7 +729,7 @@ async function backfillNumbers(){
       await apiUpdate(it);
     }
     state.lastSyncedJSON = JSON.stringify(state.items);
-  }catch(e){ console.warn('通し番号の書き込みに失敗', e); }
+  }catch(e){ console.warn('通し番号の書き込みに失敗', e); } });
 }
 
 /* ---- 定例役員MTG（毎週火曜 社長/取締役/総務課長）に挙げる案件 ---- */
@@ -807,6 +807,31 @@ async function trackedUpdate(item){
   try{ return await p; }
   finally{ pendingWrites--; localEpoch++; }
 }
+// 削除・モーダル保存・通し番号の書き込み中も、5秒ごとの同期で古いデータに戻さない
+async function guardedWrite(fn){
+  pendingWrites++; localEpoch++;
+  try{ return await fn(); }
+  finally{ pendingWrites--; localEpoch++; }
+}
+/* ---- フラグがスプレッドシートに本当に保存されたかを確かめる ----
+   Apps Script が「議題希望」列を作れない（古い版・列が無い）場合、保存は成功と返ってきても
+   値は捨てられ、次の同期（5秒以内）でフラグが消えてしまう。保存直後に読み直して確認する。 */
+let wishColumnMissing = false;
+async function verifyWishSaved(id, expected){
+  return guardedWrite(async ()=>{
+    const latest = await apiList();
+    const row = latest.find(i=>i.id===id);
+    if(!row) return true; // 行が見つからない（他の人が削除など）ときは判定しない
+    const saved = (WISH_KEY in row) && isWish(row) === expected;
+    if(!saved && !(WISH_KEY in row)) wishColumnMissing = true;
+    return saved;
+  });
+}
+function wishNotSavedToast(){
+  showToast(wishColumnMissing
+    ? 'フラグを保存できませんでした。スプレッドシートに「議題希望」列がありません'
+    : 'フラグを保存できませんでした。もう一度お試しください');
+}
 async function apiAdd(item){ return apiPost({ action:'add', item }); }
 async function apiUpdate(item){ return apiPost({ action:'update', item }); }
 async function apiDelete(id){ return apiPost({ action:'delete', id }); }
@@ -836,6 +861,7 @@ async function pollApi(){
     const latest = await apiList();
     if(epoch !== localEpoch || pendingWrites > 0) return; // 読み込み中に画面で変更があったら古いデータで上書きしない
     const j = JSON.stringify(latest);
+    if(wishColumnMissing && latest.length && (WISH_KEY in latest[0])){ wishColumnMissing = false; render(); } // 列が追加されたら案内を消す
     if(j !== state.lastSyncedJSON){
       state.items = latest;
       state.lastSyncedJSON = j;
@@ -1085,6 +1111,12 @@ function render(){
       </select>
     </div>
 
+    ${wishColumnMissing ? `
+    <div style="margin:-6px 0 16px;padding:12px 16px;border:1px solid #EBCFA8;border-left:4px solid var(--warn);border-radius:var(--radius-m);background:var(--warn-soft);font-size:13px;color:var(--ink);">
+      <b style="color:var(--warn);">🚩 フラグがスプレッドシートに保存されていません。</b>
+      スプレッドシート1行目の見出しの空いている列に「<b>議題希望</b>」と入力してください。入力後は、フラグを立て直すと保存されるようになります。
+    </div>` : ''}
+
     <div id="mainArea"></div>
   `;
 
@@ -1249,7 +1281,7 @@ function bindTableEvents(list){
       const ok = await confirmDialog('この案件を削除しますか？', `「${item['案件・提案内容']}」を削除します。この操作は取り消せません。`);
       if(ok){
         try{
-          await apiDelete(id);
+          await guardedWrite(()=>apiDelete(id));
           state.items = state.items.filter(i=>i.id!==id);
           state.lastSyncedJSON = JSON.stringify(state.items);
           showToast('削除しました');
@@ -1287,8 +1319,15 @@ function bindTableEvents(list){
       render();
       try{
         await trackedUpdate(item);
+        if(!(await verifyWishSaved(item.id, item[WISH_KEY]))){
+          item[WISH_KEY] = prev; // 保存されていないので元に戻す（消えたように見えるのを防ぐ）
+          wishNotSavedToast();
+          render();
+          return;
+        }
         state.lastSyncedJSON = JSON.stringify(state.items);
         showToast(item[WISH_KEY] ? `No.${getNo(item)} にフラグを立てました` : `No.${getNo(item)} のフラグを外しました`);
+        render();
       }catch(err){
         item[WISH_KEY] = prev; // ロールバック
         showToast('更新に失敗しました。通信環境をご確認ください');
@@ -1492,19 +1531,28 @@ function openModal(item){
     saveBtn.textContent = isNew ? '登録中…' : '保存中…';
     document.getElementById('modalCancel').disabled = true;
 
+    const savedItem = modalItem;
+    const wishChanged = isNew ? isWish(savedItem) : (isWish(savedItem) !== isWish(item));
     try{
-      if(isNew){
-        await apiAdd(modalItem);
-        state.items.unshift(modalItem);
-      } else {
-        await apiUpdate(modalItem);
-        const idx = state.items.findIndex(i=>i.id===modalItem.id);
-        if(idx >= 0){ state.items[idx] = modalItem; }
-      }
-      state.lastSyncedJSON = JSON.stringify(state.items);
-      rebuildNumbers();
+      await guardedWrite(async ()=>{
+        if(isNew){
+          await apiAdd(savedItem);
+          state.items.unshift(savedItem);
+        } else {
+          await apiUpdate(savedItem);
+          const idx = state.items.findIndex(i=>i.id===savedItem.id);
+          if(idx >= 0){ state.items[idx] = savedItem; }
+        }
+        state.lastSyncedJSON = JSON.stringify(state.items);
+        rebuildNumbers();
+      });
       closeModal();
-      showToast(isNew ? '登録しました' : '保存しました');
+      if(wishChanged && !(await verifyWishSaved(savedItem.id, isWish(savedItem)))){
+        savedItem[WISH_KEY] = isNew ? false : isWish(item);
+        wishNotSavedToast(); // ほかの項目は保存済み。フラグだけ保存できなかったことを知らせる
+      } else {
+        showToast(isNew ? '登録しました' : '保存しました');
+      }
     }catch(err){
       showToast('保存に失敗しました。通信環境をご確認ください');
       saveBtn.disabled = false;
@@ -1533,4 +1581,3 @@ setInterval(pollApi, 5000);
 </script>
 </body>
 </html>
-
