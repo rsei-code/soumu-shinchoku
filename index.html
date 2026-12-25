@@ -552,7 +552,11 @@
     padding:5px 0;border-bottom:1px solid var(--line);font-size:13px;
   }
   .att-list .att-name{min-width:0;overflow-wrap:anywhere;color:var(--ink);}
-  .att-list a.att-name{color:var(--accent);font-weight:600;}
+  .att-list .att-open{
+    border:none;background:none;padding:0;text-align:left;cursor:pointer;
+    font:inherit;color:var(--accent);font-weight:600;text-decoration:underline;
+  }
+  .att-list .att-open:disabled{opacity:0.5;cursor:wait;}
   .att-list .att-size{flex-shrink:0;font-size:11.5px;color:var(--ink-muted);}
   .att-list .att-side{margin-left:auto;flex-shrink:0;}
   .att-list li.removed .att-name{text-decoration:line-through;color:var(--ink-faint);}
@@ -921,7 +925,7 @@ function fmtSize(n){
 }
 function attBadgeText(id){ const n = getAtts(id).length; return n ? `📎 ${n}` : ''; }
 function attLink(a){
-  return `<a class="att-name" href="https://drive.google.com/file/d/${encodeURIComponent(a.fileId)}/view" target="_blank" rel="noopener">${esc(a.name)}</a><span class="att-size">${fmtSize(a.size)}</span>`;
+  return `<button type="button" class="att-name att-open" data-att-act="open" data-item="${escAttr(a.itemId)}" data-file="${escAttr(a.fileId)}">${esc(a.name)}</button><span class="att-size">${fmtSize(a.size)}</span>`;
 }
 function attUnavailableHTML(){
   return attStatus === 'loading'
@@ -959,6 +963,36 @@ function refreshAttUI(){
   document.querySelectorAll('[data-att-detail]').forEach(el=>{ el.innerHTML = attDetailInner(el.dataset.attDetail); });
   const m = document.getElementById('attModal');
   if(m && modalItem) m.innerHTML = attModalInner();
+}
+// 資料を開く。Googleドライブの画面を通さず Apps Script から中身を受け取るので、Googleのログインや権限は不要。
+// ブラウザで安全に表示できる形式だけ新しいタブで開き、それ以外（Excel・Word など）はダウンロードする
+const ATT_VIEW_TYPES = { pdf:'application/pdf', png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', gif:'image/gif', webp:'image/webp', txt:'text/plain;charset=utf-8' };
+async function openAttachment(itemId, fileId, btn){
+  const a = getAtts(itemId).find(x=>x.fileId === fileId);
+  if(!a) return;
+  const viewType = ATT_VIEW_TYPES[(a.name.split('.').pop() || '').toLowerCase()];
+  const tab = viewType ? window.open('', '_blank') : null; // 読み込み後に開くとポップアップとして止められるため先に開く
+  if(tab) tab.document.body.textContent = '資料を読み込んでいます…';
+  btn.disabled = true;
+  showToast('資料を読み込んでいます…');
+  try{
+    const res = await apiPost({ action:'attachGet', itemId, fileId });
+    if(typeof res.data !== 'string') throw new Error('Apps Script が更新されていません');
+    const bytes = Uint8Array.from(atob(res.data), c=>c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: viewType || 'application/octet-stream' }));
+    if(tab && !tab.closed){
+      tab.location.href = url;
+    } else {
+      const link = document.createElement('a');
+      link.href = url; link.download = a.name;
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url), 60000);
+    }
+  }catch(e){
+    console.error(e);
+    if(tab) tab.close();
+    showToast(`資料を開けませんでした：${e.message}`);
+  }finally{ btn.disabled = false; }
 }
 async function loadAttachments(){
   if(attBusy > 0) return;
@@ -1071,7 +1105,8 @@ document.addEventListener('click', async e=>{
   const id = box ? box.dataset.attDetail : null;
   const act = btn.dataset.attAct, fileId = btn.dataset.file;
   if(!box && modalItem && document.getElementById('modalSave').disabled) return; // 保存中は操作しない
-  if(act === 'pick') pickFiles(btn.dataset.where, id);
+  if(act === 'open') openAttachment(btn.dataset.item, fileId, btn);
+  else if(act === 'pick') pickFiles(btn.dataset.where, id);
   else if(act === 'reload'){ attStatus = 'loading'; refreshAttUI(); loadAttachments(); }
   else if(act === 'toggle-remove'){ modalRemovals.has(fileId) ? modalRemovals.delete(fileId) : modalRemovals.add(fileId); refreshAttUI(); }
   else if(act === 'unstage'){ modalFiles.splice(Number(btn.dataset.index), 1); refreshAttUI(); }
